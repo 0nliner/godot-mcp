@@ -71,6 +71,14 @@ func _init():
             get_uid(params)
         "resave_resources":
             resave_resources(params)
+        "attach_script":
+            attach_script(params)
+        "set_node_property":
+            set_node_property(params)
+        "create_resource":
+            create_resource(params)
+        "instantiate_scene":
+            instantiate_scene(params)
         _:
             log_error("Unknown operation: " + operation)
             quit(1)
@@ -1085,6 +1093,267 @@ func resave_resources(params):
         print("- Scripts/shaders missing UIDs: " + str(missing_uids))
         print("- UIDs successfully generated: " + str(generated_uids))
     print("Resave operation complete")
+
+# Coerce a JSON value to a Godot type (Vector2/3, Quaternion, Color, resource path)
+func _coerce_value(value):
+    if typeof(value) == TYPE_STRING and value.begins_with("res://"):
+        return load(value)
+    if typeof(value) == TYPE_DICTIONARY:
+        var d = value
+        if d.has("x") and d.has("y") and d.has("z") and d.has("w"):
+            return Quaternion(d["x"], d["y"], d["z"], d["w"])
+        if d.has("x") and d.has("y") and d.has("z"):
+            return Vector3(d["x"], d["y"], d["z"])
+        if d.has("x") and d.has("y"):
+            return Vector2(d["x"], d["y"])
+        if d.has("r") and d.has("g") and d.has("b") and d.has("a"):
+            return Color(d["r"], d["g"], d["b"], d["a"])
+        if d.has("r") and d.has("g") and d.has("b"):
+            return Color(d["r"], d["g"], d["b"])
+    return value
+
+# Find a node by node_path param, handling "root" and "root/..." prefixes
+func _get_node_by_path(scene_root, node_path):
+    if node_path == "root" or node_path == "":
+        return scene_root
+    var relative = node_path
+    if relative.begins_with("root/"):
+        relative = relative.substr(5)
+    return scene_root.get_node(relative)
+
+# Attach a GDScript to a node in a scene
+func attach_script(params):
+    log_info("Attaching script in scene: " + params.scene_path)
+
+    var full_scene_path = params.scene_path
+    if not full_scene_path.begins_with("res://"):
+        full_scene_path = "res://" + full_scene_path
+
+    var full_script_path = params.script_path
+    if not full_script_path.begins_with("res://"):
+        full_script_path = "res://" + full_script_path
+
+    log_debug("Scene path: " + full_scene_path)
+    log_debug("Script path: " + full_script_path)
+
+    if not FileAccess.file_exists(full_scene_path):
+        log_error("Scene file does not exist: " + full_scene_path)
+        quit(1)
+
+    if not FileAccess.file_exists(full_script_path):
+        log_error("Script file does not exist: " + full_script_path)
+        quit(1)
+
+    var scene = load(full_scene_path)
+    if not scene:
+        log_error("Failed to load scene: " + full_scene_path)
+        quit(1)
+
+    var scene_root = scene.instantiate()
+
+    var node = _get_node_by_path(scene_root, params.node_path)
+    if not node:
+        log_error("Node not found: " + params.node_path)
+        quit(1)
+
+    var script = load(full_script_path)
+    if not script:
+        log_error("Failed to load script: " + full_script_path)
+        quit(1)
+
+    node.set_script(script)
+    log_debug("Script set on node: " + node.name)
+
+    var packed_scene = PackedScene.new()
+    var result = packed_scene.pack(scene_root)
+    if result != OK:
+        log_error("Failed to pack scene: " + str(result))
+        quit(1)
+
+    var save_error = ResourceSaver.save(packed_scene, full_scene_path)
+    if save_error == OK:
+        log_info("Script attached successfully to: " + params.node_path)
+    else:
+        log_error("Failed to save scene: " + str(save_error))
+        quit(1)
+
+# Set properties on an existing node in a scene
+func set_node_property(params):
+    log_info("Setting node properties in scene: " + params.scene_path)
+
+    var full_scene_path = params.scene_path
+    if not full_scene_path.begins_with("res://"):
+        full_scene_path = "res://" + full_scene_path
+
+    log_debug("Scene path: " + full_scene_path)
+
+    if not FileAccess.file_exists(full_scene_path):
+        log_error("Scene file does not exist: " + full_scene_path)
+        quit(1)
+
+    var scene = load(full_scene_path)
+    if not scene:
+        log_error("Failed to load scene: " + full_scene_path)
+        quit(1)
+
+    var scene_root = scene.instantiate()
+
+    var node = _get_node_by_path(scene_root, params.node_path)
+    if not node:
+        log_error("Node not found: " + params.node_path)
+        quit(1)
+
+    if params.has("properties"):
+        var properties = params.properties
+        for property in properties:
+            var value = _coerce_value(properties[property])
+            log_debug("Setting property: " + property + " = " + str(value))
+            node.set(property, value)
+
+    var packed_scene = PackedScene.new()
+    var result = packed_scene.pack(scene_root)
+    if result != OK:
+        log_error("Failed to pack scene: " + str(result))
+        quit(1)
+
+    var save_error = ResourceSaver.save(packed_scene, full_scene_path)
+    if save_error == OK:
+        log_info("Node properties set successfully on: " + params.node_path)
+    else:
+        log_error("Failed to save scene: " + str(save_error))
+        quit(1)
+
+# Create a built-in Godot resource and assign it to a node property
+func create_resource(params):
+    log_info("Creating resource in scene: " + params.scene_path)
+
+    var full_scene_path = params.scene_path
+    if not full_scene_path.begins_with("res://"):
+        full_scene_path = "res://" + full_scene_path
+
+    log_debug("Scene path: " + full_scene_path)
+    log_debug("Resource type: " + params.resource_type)
+    log_debug("Property name: " + params.property_name)
+
+    if not FileAccess.file_exists(full_scene_path):
+        log_error("Scene file does not exist: " + full_scene_path)
+        quit(1)
+
+    var scene = load(full_scene_path)
+    if not scene:
+        log_error("Failed to load scene: " + full_scene_path)
+        quit(1)
+
+    var scene_root = scene.instantiate()
+
+    var node = _get_node_by_path(scene_root, params.node_path)
+    if not node:
+        log_error("Node not found: " + params.node_path)
+        quit(1)
+
+    if not ClassDB.class_exists(params.resource_type):
+        log_error("Resource type not found in ClassDB: " + params.resource_type)
+        quit(1)
+
+    if not ClassDB.can_instantiate(params.resource_type):
+        log_error("Resource type cannot be instantiated: " + params.resource_type)
+        quit(1)
+
+    var resource = ClassDB.instantiate(params.resource_type)
+    if not resource:
+        log_error("Failed to instantiate resource: " + params.resource_type)
+        quit(1)
+
+    if params.has("resource_properties"):
+        var resource_properties = params.resource_properties
+        for property in resource_properties:
+            var value = _coerce_value(resource_properties[property])
+            log_debug("Setting resource property: " + property + " = " + str(value))
+            resource.set(property, value)
+
+    node.set(params.property_name, resource)
+    log_debug("Resource assigned to property: " + params.property_name)
+
+    var packed_scene = PackedScene.new()
+    var result = packed_scene.pack(scene_root)
+    if result != OK:
+        log_error("Failed to pack scene: " + str(result))
+        quit(1)
+
+    var save_error = ResourceSaver.save(packed_scene, full_scene_path)
+    if save_error == OK:
+        log_info("Resource '" + params.resource_type + "' created and assigned to '" + params.property_name + "' on: " + params.node_path)
+    else:
+        log_error("Failed to save scene: " + str(save_error))
+        quit(1)
+
+# Instantiate a sub-scene as a child of a node in the target scene
+func instantiate_scene(params):
+    log_info("Instantiating sub-scene in: " + params.scene_path)
+
+    var full_scene_path = params.scene_path
+    if not full_scene_path.begins_with("res://"):
+        full_scene_path = "res://" + full_scene_path
+
+    var full_sub_scene_path = params.sub_scene_path
+    if not full_sub_scene_path.begins_with("res://"):
+        full_sub_scene_path = "res://" + full_sub_scene_path
+
+    log_debug("Target scene: " + full_scene_path)
+    log_debug("Sub-scene: " + full_sub_scene_path)
+
+    if not FileAccess.file_exists(full_scene_path):
+        log_error("Scene file does not exist: " + full_scene_path)
+        quit(1)
+
+    if not FileAccess.file_exists(full_sub_scene_path):
+        log_error("Sub-scene file does not exist: " + full_sub_scene_path)
+        quit(1)
+
+    var scene = load(full_scene_path)
+    if not scene:
+        log_error("Failed to load scene: " + full_scene_path)
+        quit(1)
+
+    var sub_scene = load(full_sub_scene_path)
+    if not sub_scene:
+        log_error("Failed to load sub-scene: " + full_sub_scene_path)
+        quit(1)
+
+    var scene_root = scene.instantiate()
+
+    var parent = _get_node_by_path(scene_root, params.parent_node_path)
+    if not parent:
+        log_error("Parent node not found: " + params.parent_node_path)
+        quit(1)
+
+    var sub_instance = sub_scene.instantiate()
+    sub_instance.name = params.node_name
+
+    if params.has("properties"):
+        var properties = params.properties
+        for property in properties:
+            var value = _coerce_value(properties[property])
+            log_debug("Setting property on instance: " + property + " = " + str(value))
+            sub_instance.set(property, value)
+
+    parent.add_child(sub_instance)
+    # owner must be the main scene root so the node is saved in the .tscn file
+    sub_instance.owner = scene_root
+    log_debug("Sub-scene instance added with owner set to scene root")
+
+    var packed_scene = PackedScene.new()
+    var result = packed_scene.pack(scene_root)
+    if result != OK:
+        log_error("Failed to pack scene: " + str(result))
+        quit(1)
+
+    var save_error = ResourceSaver.save(packed_scene, full_scene_path)
+    if save_error == OK:
+        log_info("Sub-scene '" + params.sub_scene_path + "' instantiated as '" + params.node_name + "'")
+    else:
+        log_error("Failed to save scene: " + str(save_error))
+        quit(1)
 
 # Save changes to a scene file
 func save_scene(params):

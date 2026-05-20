@@ -89,6 +89,11 @@ class GodotServer {
     'directory': 'directory',
     'recursive': 'recursive',
     'scene': 'scene',
+    'script_path': 'scriptPath',
+    'property_name': 'propertyName',
+    'resource_type': 'resourceType',
+    'resource_properties': 'resourceProperties',
+    'sub_scene_path': 'subScenePath',
   };
 
   /**
@@ -923,6 +928,126 @@ class GodotServer {
             required: ['projectPath'],
           },
         },
+        {
+          name: 'attach_script',
+          description: 'Attach a GDScript (.gd) file to a node in a scene',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              projectPath: {
+                type: 'string',
+                description: 'Path to the Godot project directory',
+              },
+              scenePath: {
+                type: 'string',
+                description: 'Path to the scene file (relative to project)',
+              },
+              nodePath: {
+                type: 'string',
+                description: 'Path to the node from root (e.g., "root/XROrigin3D/LeftHand")',
+              },
+              scriptPath: {
+                type: 'string',
+                description: 'Path to the .gd script file (relative to project)',
+              },
+            },
+            required: ['projectPath', 'scenePath', 'nodePath', 'scriptPath'],
+          },
+        },
+        {
+          name: 'set_node_property',
+          description: 'Set one or more properties on an existing node in a scene (transform, size, color, etc.)',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              projectPath: {
+                type: 'string',
+                description: 'Path to the Godot project directory',
+              },
+              scenePath: {
+                type: 'string',
+                description: 'Path to the scene file (relative to project)',
+              },
+              nodePath: {
+                type: 'string',
+                description: 'Path to the node from root (e.g., "root/Player")',
+              },
+              properties: {
+                type: 'object',
+                description: 'Dictionary of properties to set. Vector3 values as {x, y, z}, Color as {r, g, b, a}, resource paths as "res://..."',
+              },
+            },
+            required: ['projectPath', 'scenePath', 'nodePath', 'properties'],
+          },
+        },
+        {
+          name: 'create_resource',
+          description: 'Create a built-in Godot resource (BoxMesh, SphereShape3D, StandardMaterial3D, etc.) and assign it to a node property',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              projectPath: {
+                type: 'string',
+                description: 'Path to the Godot project directory',
+              },
+              scenePath: {
+                type: 'string',
+                description: 'Path to the scene file (relative to project)',
+              },
+              nodePath: {
+                type: 'string',
+                description: 'Path to the node from root (e.g., "root/MeshInstance3D")',
+              },
+              propertyName: {
+                type: 'string',
+                description: 'Node property to assign the resource to (e.g., "mesh", "shape")',
+              },
+              resourceType: {
+                type: 'string',
+                description: 'Built-in Godot resource class name (e.g., "BoxMesh", "SphereShape3D", "StandardMaterial3D")',
+              },
+              resourceProperties: {
+                type: 'object',
+                description: 'Optional properties to set on the resource (e.g., {"size": {"x":1,"y":1,"z":1}} for BoxMesh)',
+              },
+            },
+            required: ['projectPath', 'scenePath', 'nodePath', 'propertyName', 'resourceType'],
+          },
+        },
+        {
+          name: 'instantiate_scene',
+          description: 'Add an instance of one scene inside another scene (equivalent to drag-and-drop .tscn in the editor)',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              projectPath: {
+                type: 'string',
+                description: 'Path to the Godot project directory',
+              },
+              scenePath: {
+                type: 'string',
+                description: 'Path to the target scene file (relative to project)',
+              },
+              subScenePath: {
+                type: 'string',
+                description: 'Path to the .tscn file to instantiate (relative to project)',
+              },
+              parentNodePath: {
+                type: 'string',
+                description: 'Path to the parent node in the target scene (e.g., "root")',
+              },
+              nodeName: {
+                type: 'string',
+                description: 'Name for the instantiated node',
+              },
+              properties: {
+                type: 'object',
+                description: 'Optional properties to set on the instantiated node (e.g., transform)',
+              },
+            },
+            required: ['projectPath', 'scenePath', 'subScenePath', 'parentNodePath', 'nodeName'],
+          },
+        },
       ],
     }));
 
@@ -958,6 +1083,14 @@ class GodotServer {
           return await this.handleGetUid(request.params.arguments);
         case 'update_project_uids':
           return await this.handleUpdateProjectUids(request.params.arguments);
+        case 'attach_script':
+          return await this.handleAttachScript(request.params.arguments);
+        case 'set_node_property':
+          return await this.handleSetNodeProperty(request.params.arguments);
+        case 'create_resource':
+          return await this.handleCreateResource(request.params.arguments);
+        case 'instantiate_scene':
+          return await this.handleInstantiateScene(request.params.arguments);
         default:
           throw new McpError(
             ErrorCode.MethodNotFound,
@@ -2164,6 +2297,337 @@ class GodotServer {
           'Check if the GODOT_PATH environment variable is set correctly',
           'Verify the project path is accessible',
         ]
+      );
+    }
+  }
+
+  /**
+   * Handle the attach_script tool
+   */
+  private async handleAttachScript(args: any) {
+    args = this.normalizeParameters(args);
+
+    if (!args.projectPath || !args.scenePath || !args.nodePath || !args.scriptPath) {
+      return this.createErrorResponse(
+        'Missing required parameters',
+        ['Provide projectPath, scenePath, nodePath, and scriptPath']
+      );
+    }
+
+    if (
+      !this.validatePath(args.projectPath) ||
+      !this.validatePath(args.scenePath) ||
+      !this.validatePath(args.nodePath) ||
+      !this.validatePath(args.scriptPath)
+    ) {
+      return this.createErrorResponse(
+        'Invalid path',
+        ['Provide valid paths without ".." or other potentially unsafe characters']
+      );
+    }
+
+    try {
+      const projectFile = join(args.projectPath, 'project.godot');
+      if (!existsSync(projectFile)) {
+        return this.createErrorResponse(
+          `Not a valid Godot project: ${args.projectPath}`,
+          ['Ensure the path points to a directory containing a project.godot file']
+        );
+      }
+
+      const scenePath = join(args.projectPath, args.scenePath);
+      if (!existsSync(scenePath)) {
+        return this.createErrorResponse(
+          `Scene file does not exist: ${args.scenePath}`,
+          ['Use create_scene to create the scene first']
+        );
+      }
+
+      const scriptPath = join(args.projectPath, args.scriptPath);
+      if (!existsSync(scriptPath)) {
+        return this.createErrorResponse(
+          `Script file does not exist: ${args.scriptPath}`,
+          ['Ensure the .gd script file exists in the project']
+        );
+      }
+
+      const params = {
+        scenePath: args.scenePath,
+        nodePath: args.nodePath,
+        scriptPath: args.scriptPath,
+      };
+
+      const { stdout, stderr } = await this.executeOperation('attach_script', params, args.projectPath);
+
+      if (stderr && stderr.includes('Failed to')) {
+        return this.createErrorResponse(
+          `Failed to attach script: ${stderr}`,
+          ['Check if the node path is correct', 'Ensure the script file is a valid GDScript']
+        );
+      }
+
+      return {
+        content: [
+          {
+            type: 'text',
+            text: `Script '${args.scriptPath}' attached to '${args.nodePath}' in '${args.scenePath}'.\n\nOutput: ${stdout}`,
+          },
+        ],
+      };
+    } catch (error: any) {
+      return this.createErrorResponse(
+        `Failed to attach script: ${error?.message || 'Unknown error'}`,
+        ['Ensure Godot is installed correctly', 'Verify the project path is accessible']
+      );
+    }
+  }
+
+  /**
+   * Handle the set_node_property tool
+   */
+  private async handleSetNodeProperty(args: any) {
+    args = this.normalizeParameters(args);
+
+    if (!args.projectPath || !args.scenePath || !args.nodePath || !args.properties) {
+      return this.createErrorResponse(
+        'Missing required parameters',
+        ['Provide projectPath, scenePath, nodePath, and properties']
+      );
+    }
+
+    if (
+      !this.validatePath(args.projectPath) ||
+      !this.validatePath(args.scenePath) ||
+      !this.validatePath(args.nodePath)
+    ) {
+      return this.createErrorResponse(
+        'Invalid path',
+        ['Provide valid paths without ".." or other potentially unsafe characters']
+      );
+    }
+
+    try {
+      const projectFile = join(args.projectPath, 'project.godot');
+      if (!existsSync(projectFile)) {
+        return this.createErrorResponse(
+          `Not a valid Godot project: ${args.projectPath}`,
+          ['Ensure the path points to a directory containing a project.godot file']
+        );
+      }
+
+      const scenePath = join(args.projectPath, args.scenePath);
+      if (!existsSync(scenePath)) {
+        return this.createErrorResponse(
+          `Scene file does not exist: ${args.scenePath}`,
+          ['Use create_scene to create the scene first']
+        );
+      }
+
+      const params: any = {
+        scenePath: args.scenePath,
+        nodePath: args.nodePath,
+        properties: args.properties,
+      };
+
+      const { stdout, stderr } = await this.executeOperation('set_node_property', params, args.projectPath);
+
+      if (stderr && stderr.includes('Failed to')) {
+        return this.createErrorResponse(
+          `Failed to set node property: ${stderr}`,
+          ['Check if the node path is correct', 'Verify the property names and value types are valid']
+        );
+      }
+
+      return {
+        content: [
+          {
+            type: 'text',
+            text: `Properties set on '${args.nodePath}' in '${args.scenePath}'.\n\nOutput: ${stdout}`,
+          },
+        ],
+      };
+    } catch (error: any) {
+      return this.createErrorResponse(
+        `Failed to set node property: ${error?.message || 'Unknown error'}`,
+        ['Ensure Godot is installed correctly', 'Verify the project path is accessible']
+      );
+    }
+  }
+
+  /**
+   * Handle the create_resource tool
+   */
+  private async handleCreateResource(args: any) {
+    args = this.normalizeParameters(args);
+
+    if (!args.projectPath || !args.scenePath || !args.nodePath || !args.propertyName || !args.resourceType) {
+      return this.createErrorResponse(
+        'Missing required parameters',
+        ['Provide projectPath, scenePath, nodePath, propertyName, and resourceType']
+      );
+    }
+
+    if (
+      !this.validatePath(args.projectPath) ||
+      !this.validatePath(args.scenePath) ||
+      !this.validatePath(args.nodePath)
+    ) {
+      return this.createErrorResponse(
+        'Invalid path',
+        ['Provide valid paths without ".." or other potentially unsafe characters']
+      );
+    }
+
+    if (!this.validateClassName(args.resourceType)) {
+      return this.createErrorResponse(
+        'Invalid resourceType',
+        ['resourceType must be a built-in Godot class name (e.g., "BoxMesh", "SphereShape3D")']
+      );
+    }
+
+    try {
+      const projectFile = join(args.projectPath, 'project.godot');
+      if (!existsSync(projectFile)) {
+        return this.createErrorResponse(
+          `Not a valid Godot project: ${args.projectPath}`,
+          ['Ensure the path points to a directory containing a project.godot file']
+        );
+      }
+
+      const scenePath = join(args.projectPath, args.scenePath);
+      if (!existsSync(scenePath)) {
+        return this.createErrorResponse(
+          `Scene file does not exist: ${args.scenePath}`,
+          ['Use create_scene to create the scene first']
+        );
+      }
+
+      const params: any = {
+        scenePath: args.scenePath,
+        nodePath: args.nodePath,
+        propertyName: args.propertyName,
+        resourceType: args.resourceType,
+      };
+
+      if (args.resourceProperties) {
+        params.resourceProperties = args.resourceProperties;
+      }
+
+      const { stdout, stderr } = await this.executeOperation('create_resource', params, args.projectPath);
+
+      if (stderr && stderr.includes('Failed to')) {
+        return this.createErrorResponse(
+          `Failed to create resource: ${stderr}`,
+          [
+            'Check if the resource type is a valid built-in Godot class',
+            'Verify the node path is correct',
+            'Ensure the property name matches the node type (e.g., "mesh" for MeshInstance3D)',
+          ]
+        );
+      }
+
+      return {
+        content: [
+          {
+            type: 'text',
+            text: `Resource '${args.resourceType}' created and assigned to '${args.propertyName}' on '${args.nodePath}'.\n\nOutput: ${stdout}`,
+          },
+        ],
+      };
+    } catch (error: any) {
+      return this.createErrorResponse(
+        `Failed to create resource: ${error?.message || 'Unknown error'}`,
+        ['Ensure Godot is installed correctly', 'Verify the project path is accessible']
+      );
+    }
+  }
+
+  /**
+   * Handle the instantiate_scene tool
+   */
+  private async handleInstantiateScene(args: any) {
+    args = this.normalizeParameters(args);
+
+    if (!args.projectPath || !args.scenePath || !args.subScenePath || !args.parentNodePath || !args.nodeName) {
+      return this.createErrorResponse(
+        'Missing required parameters',
+        ['Provide projectPath, scenePath, subScenePath, parentNodePath, and nodeName']
+      );
+    }
+
+    if (
+      !this.validatePath(args.projectPath) ||
+      !this.validatePath(args.scenePath) ||
+      !this.validatePath(args.subScenePath) ||
+      !this.validatePath(args.parentNodePath)
+    ) {
+      return this.createErrorResponse(
+        'Invalid path',
+        ['Provide valid paths without ".." or other potentially unsafe characters']
+      );
+    }
+
+    try {
+      const projectFile = join(args.projectPath, 'project.godot');
+      if (!existsSync(projectFile)) {
+        return this.createErrorResponse(
+          `Not a valid Godot project: ${args.projectPath}`,
+          ['Ensure the path points to a directory containing a project.godot file']
+        );
+      }
+
+      const scenePath = join(args.projectPath, args.scenePath);
+      if (!existsSync(scenePath)) {
+        return this.createErrorResponse(
+          `Scene file does not exist: ${args.scenePath}`,
+          ['Use create_scene to create the scene first']
+        );
+      }
+
+      const subScenePath = join(args.projectPath, args.subScenePath);
+      if (!existsSync(subScenePath)) {
+        return this.createErrorResponse(
+          `Sub-scene file does not exist: ${args.subScenePath}`,
+          ['Ensure the sub-scene .tscn file exists in the project']
+        );
+      }
+
+      const params: any = {
+        scenePath: args.scenePath,
+        subScenePath: args.subScenePath,
+        parentNodePath: args.parentNodePath,
+        nodeName: args.nodeName,
+      };
+
+      if (args.properties) {
+        params.properties = args.properties;
+      }
+
+      const { stdout, stderr } = await this.executeOperation('instantiate_scene', params, args.projectPath);
+
+      if (stderr && stderr.includes('Failed to')) {
+        return this.createErrorResponse(
+          `Failed to instantiate scene: ${stderr}`,
+          [
+            'Check if the parent node path is correct',
+            'Ensure the sub-scene file is a valid .tscn file',
+            'Verify the node name does not conflict with existing nodes',
+          ]
+        );
+      }
+
+      return {
+        content: [
+          {
+            type: 'text',
+            text: `Scene '${args.subScenePath}' instantiated as '${args.nodeName}' under '${args.parentNodePath}'.\n\nOutput: ${stdout}`,
+          },
+        ],
+      };
+    } catch (error: any) {
+      return this.createErrorResponse(
+        `Failed to instantiate scene: ${error?.message || 'Unknown error'}`,
+        ['Ensure Godot is installed correctly', 'Verify the project path is accessible']
       );
     }
   }

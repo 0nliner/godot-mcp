@@ -74,6 +74,11 @@ Godot MCP enables AI agents to launch the Godot editor, run projects, capture de
   - Load sprites and textures into Sprite2D nodes
   - Export 3D scenes as MeshLibrary resources for GridMap
   - Save scenes with options for creating variants
+- **Script & Property Control** _(new)_:
+  - **`attach_script`** — attach a `.gd` file to any node in a scene; the script reference is saved in the `.tscn` so the node runs it at runtime
+  - **`set_node_property`** — set any property (transform, size, color, …) on an existing node; Vector3/Color values accepted as plain JSON objects `{x, y, z}` / `{r, g, b, a}`
+  - **`create_resource`** — create a built-in Godot resource (BoxMesh, SphereShape3D, StandardMaterial3D, …) and assign it to a node property in one step
+  - **`instantiate_scene`** — add an instance of one `.tscn` inside another, equivalent to drag-and-drop in the editor; owner is set correctly so the node is saved
 - **UID Management** (for Godot 4.4+):
   - Get UID for specific files
   - Update UID references by resaving resources
